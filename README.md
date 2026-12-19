@@ -1,6 +1,7 @@
 # Disney+: unlock Picture-in-Picture
 
-A Tampermonkey userscript that keeps Picture-in-Picture available on Disney+.
+A Tampermonkey userscript that keeps Picture-in-Picture available on Disney+ —
+and keeps the floating window on the episode that is actually playing.
 
 Disney+ puts `disablepictureinpicture` on its `<video>` element, which removes
 the Picture-in-Picture entry from Chrome's context menu and from the media
@@ -76,6 +77,30 @@ real one. Picking by area alone hands the trailer placeholder to
 `requestPictureInPicture()`, which fails with *"Metadata for the video element
 are not loaded yet"*. So candidates need `readyState >= HAVE_METADATA`, and if
 none qualifies the script says so instead of doing nothing.
+
+### Following the next episode
+
+When an episode ends, Disney+ autoplays the next one in a **new** `<video>`
+element — the ids count up, `hivePlayer1`, `hivePlayer2`. The floating window
+stays bolted to the old, finished element, so you watch a frozen frame while
+the next episode plays in the tab behind it.
+
+The script moves the window across. That needs no click, and Chrome states the
+rule in the error it throws when the condition is missing:
+
+> `NotAllowedError: Must be handling a user gesture if there isn't already an
+> element in Picture-in-Picture.`
+
+An open window is its own permission. Measured on a two-video test page:
+with the window open and `navigator.userActivation.isActive === false`, the
+handover was accepted — and the window survives the old element being removed
+from the document, so the exemption still holds while the player tears the
+finished episode down.
+
+It only moves when the old one is **finished with** — removed from the
+document, ended, or its source torn down. Without that gate the window would
+be snatched away from whatever you are watching the moment any other video
+starts, and a trailer playing on hover in a browse row is enough.
 
 ### Checking which build is running
 

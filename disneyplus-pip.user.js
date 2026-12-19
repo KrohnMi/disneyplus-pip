@@ -3,8 +3,8 @@
 // @namespace    https://github.com/KrohnMi/disneyplus-pip
 // @updateURL    https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
 // @downloadURL  https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
-// @version      1.1.1
-// @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available — through Chrome's own menu or with Alt+P.
+// @version      1.2.0
+// @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available with Alt+P, and moves the floating window to the next episode when one ends.
 // @author       Michael Krohn
 // @license      MIT
 // @homepageURL  https://github.com/KrohnMi/disneyplus-pip
@@ -73,7 +73,7 @@
   // the version depend on the very sandboxing this script avoids. The
   // checker asserts it matches `@version` in the header — two places that
   // must agree, so something has to hold them together.
-  const VERSION = '1.1.1';
+  const VERSION = '1.2.0';
 
   // With @all-frames the script also runs in sub-frames. Patching the same
   // document twice would stack the second patch on the first — harmless,
@@ -206,6 +206,32 @@
       .sort((a, b) => area(b) - area(a))[0] || null;
   }
 
+  /**
+   * Is the element currently in the Picture-in-Picture window finished with?
+   *
+   * Three ways an episode can be done, and Disney+ uses them in combination:
+   * the element is taken out of the document, it reaches its end, or its
+   * source is torn down and `readyState` drops back to 0. A window showing
+   * any of those is a frozen last frame, not a video.
+   */
+  function isStale(el) {
+    if (!el) return true;
+    return el.isConnected === false || el.ended === true || (el.readyState || 0) === 0;
+  }
+
+  /**
+   * Should the floating window move from `current` to `next`?
+   *
+   * Only when the old one is finished with. Without that gate the script
+   * would snatch the window away from whatever you are watching the moment
+   * any other video starts — a hover trailer on a browse row is enough.
+   */
+  function shouldHandOver(current, next) {
+    if (!current || !isVideo(next) || next === current) return false;
+    if ((next.readyState || 0) < 1) return false;
+    return isStale(current);
+  }
+
   // ------------------------------------------------------------------ setup
 
   patchProperty(window.HTMLVideoElement && window.HTMLVideoElement.prototype);
@@ -231,6 +257,50 @@
 
   unlockTree(document);
   document.addEventListener('DOMContentLoaded', () => unlockTree(document), { once: true });
+
+  /*
+   * KEEP THE FLOATING WINDOW ON THE EPISODE THAT IS ACTUALLY PLAYING.
+   *
+   * When an episode ends, Disney+ autoplays the next one in a NEW <video>
+   * element — the ids count up, hivePlayer1, hivePlayer2 — and the window
+   * stays bolted to the old, finished element. You end up watching a frozen
+   * frame while the next episode plays in the tab behind it.
+   *
+   * Moving it needs no click, and that is not an assumption. Chrome says so
+   * itself in the error it throws when the condition is missing:
+   *
+   *     NotAllowedError: Must be handling a user gesture if there isn't
+   *     already an element in Picture-in-Picture.
+   *
+   * Measured on a two-video test page on 19 Dec 2026: with the window open
+   * and `navigator.userActivation.isActive === false`, the handover was
+   * accepted. The window also survives the old element being removed from
+   * the document, so the exemption is still in force when the player tears
+   * the finished episode down.
+   *
+   * `playing` does not bubble, so the listener captures. That also means it
+   * does not reach a video inside a shadow root (media events are not
+   * composed) — Disney+ keeps its player in the light DOM, and layers 1 and
+   * 2 above do not depend on this path at all.
+   */
+  let handingOver = false;
+  document.addEventListener('playing', async (e) => {
+    const next = e.target;
+    const current = document.pictureInPictureElement;
+    // The guard matters: requestPictureInPicture() fires `playing` on the
+    // new element again, and without it the handler would call itself.
+    if (handingOver || !shouldHandOver(current, next)) return;
+    handingOver = true;
+    unlock(next);
+    try {
+      await next.requestPictureInPicture();
+    } catch (error) {
+      console.warn('[Disney+ PiP] Could not move the window to the new video:',
+        error && error.name, error);
+    } finally {
+      handingOver = false;
+    }
+  }, true);
 
   // Alt+P toggles. `capture: true` so the player cannot grab the key first.
   document.addEventListener('keydown', async (e) => {

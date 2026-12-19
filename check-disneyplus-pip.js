@@ -48,6 +48,8 @@ class FakeElement {
     this.offsetWidth = 0;
     this.offsetHeight = 0;
     this.readyState = 0;
+    this.isConnected = true;
+    this.ended = false;
     this._attributes = new Map();
   }
 
@@ -136,6 +138,8 @@ const env = {
   patchProperty: null,
   patchAttributeSetters: null,
   playableVideo: null,
+  isStale: null,
+  shouldHandOver: null,
 };
 // eslint-disable-next-line no-new-func
 new Function('target', 'Object',
@@ -146,6 +150,7 @@ new Function('target', 'Object',
 
 const {
   isVideo, unlock, unlockTree, patchProperty, patchAttributeSetters, playableVideo,
+  isStale, shouldHandOver,
 } = env;
 
 // ------------------------------------------------------------------ harness
@@ -391,6 +396,78 @@ const video = (w, h, readyState = 4) => {
 }
 check('playableVideo: no video → null', playableVideo(new FakeElement('div')) === null);
 check('playableVideo: null does not throw', playableVideo(null) === null);
+
+// ------------------------------------- 8. isStale / shouldHandOver
+
+/** A video the way it looks while it is genuinely playing in the window. */
+const live = () => {
+  const v = video(1280, 720, 4);
+  v.isConnected = true;
+  v.ended = false;
+  return v;
+};
+
+{
+  check('isStale: playing and in the document → no', isStale(live()) === false);
+
+  const ended = live(); ended.ended = true;
+  check('isStale: reached its end → yes', isStale(ended) === true);
+
+  const detached = live(); detached.isConnected = false;
+  check('isStale: taken out of the document → yes', isStale(detached) === true);
+
+  const torn = live(); torn.readyState = 0;
+  check('isStale: source torn down (readyState 0) → yes', isStale(torn) === true);
+
+  check('isStale: null → yes', isStale(null) === true);
+}
+
+{
+  // The case this exists for: episode over, Disney+ starts the next one in
+  // a brand-new element, and the window is still bolted to the old one.
+  const finished = live(); finished.ended = true;
+  const nextEpisode = live();
+  check('shouldHandOver: finished episode → new one takes the window',
+    shouldHandOver(finished, nextEpisode) === true);
+
+  const removed = live(); removed.isConnected = false;
+  check('shouldHandOver: old element removed from the document → hand over',
+    shouldHandOver(removed, nextEpisode) === true);
+}
+
+{
+  // The damage this gate prevents. A browse row plays a trailer on hover;
+  // without the staleness check the window would be snatched away from
+  // whatever you are actually watching.
+  const watching = live();
+  const hoverTrailer = live();
+  check('shouldHandOver: window still playing → do NOT snatch it away',
+    shouldHandOver(watching, hoverTrailer) === false);
+}
+
+{
+  const finished = live(); finished.ended = true;
+
+  const decoy = video(1280, 720, 0); decoy.isConnected = true;
+  check('shouldHandOver: a candidate without metadata is no candidate',
+    shouldHandOver(finished, decoy) === false);
+
+  check('shouldHandOver: the same element is not handed to itself',
+    shouldHandOver(finished, finished) === false);
+
+  const notAVideo = new FakeElement('div'); notAVideo.isConnected = true;
+  check('shouldHandOver: a non-video target is ignored',
+    shouldHandOver(finished, notAVideo) === false);
+
+  check('shouldHandOver: nothing in the window → nothing to hand over',
+    shouldHandOver(null, live()) === false);
+}
+
+// The listener must guard against its own event: requestPictureInPicture()
+// makes the new element fire `playing` again.
+check('body: the handover guards against re-entry', /if \(handingOver \|\|/.test(source));
+check('body: the handover listens in the capture phase (playing does not bubble)',
+  /addEventListener\('playing',[\s\S]{0,600}?\}, true\);/.test(source));
 
 // ------------------------------------------------------------------ result
 
