@@ -20,6 +20,13 @@ const path = require('path');
 const SOURCE_PATH = path.join(__dirname, 'disneyplus-pip.user.js');
 const source = fs.readFileSync(SOURCE_PATH, 'utf8');
 
+// Structural checks run against the source with COMMENTS STRIPPED. Matching
+// the raw file would accept a guard that someone has commented out — the
+// text is still there, and the check would happily find it.
+const code = source
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^\s*\/\/.*$/gm, '');
+
 /** Cuts one function out of the source, counting braces. */
 function cut(name) {
   const start = source.indexOf('function ' + name + '(');
@@ -50,6 +57,7 @@ class FakeElement {
     this.readyState = 0;
     this.isConnected = true;
     this.ended = false;
+    this.paused = true;
     this._attributes = new Map();
   }
 
@@ -140,6 +148,7 @@ const env = {
   playableVideo: null,
   isStale: null,
   shouldHandOver: null,
+  watchdogTarget: null,
 };
 // eslint-disable-next-line no-new-func
 new Function('target', 'Object',
@@ -150,7 +159,7 @@ new Function('target', 'Object',
 
 const {
   isVideo, unlock, unlockTree, patchProperty, patchAttributeSetters, playableVideo,
-  isStale, shouldHandOver,
+  isStale, shouldHandOver, watchdogTarget,
 } = env;
 
 // ------------------------------------------------------------------ harness
@@ -191,7 +200,7 @@ check('body: VERSION matches @version in the header',
   !!versionLine && versionLine[1] === field('version'),
   versionLine ? versionLine[1] + ' vs ' + field('version') : 'missing');
 check('body: the marker is set to VERSION, not to true',
-  /window\.__disneyPipUnlocked = VERSION;/.test(source));
+  /window\.__disneyPipUnlocked = VERSION;/.test(code));
 check('header: @run-at document-start', field('run-at') === 'document-start', field('run-at'));
 check('header: @match covers disneyplus.com',
   /^\/\/ @match\s+https:\/\/\*\.disneyplus\.com\/\*$/m.test(header));
@@ -463,11 +472,79 @@ const live = () => {
     shouldHandOver(null, live()) === false);
 }
 
+// ------------------------------------------- 9. watchdogTarget (slow path)
+
+/** A document-like root holding the given videos. */
+const page = (...videos) => {
+  const root = new FakeElement('div');
+  for (const v of videos) root.append(v);
+  return root;
+};
+const playing = (w = 1280, h = 720) => {
+  const v = video(w, h, 4);
+  v.paused = false;
+  return v;
+};
+
+{
+  const finished = live(); finished.ended = true;
+  const next = playing();
+  check('watchdogTarget: finished window, a video running → that one',
+    watchdogTarget(page(next), finished) === next);
+}
+{
+  // The fast path's job, not the watchdog's: an element that has not started
+  // will fire `playing` in a moment. Grabbing it now would park the window
+  // on a still frame.
+  const finished = live(); finished.ended = true;
+  const notStarted = video(1280, 720, 4);   // paused by default
+  check('watchdogTarget: the new video is still paused → leave it alone',
+    watchdogTarget(page(notStarted), finished) === null);
+}
+{
+  const watching = live(); watching.paused = false;
+  check('watchdogTarget: window still playing → do not touch it',
+    watchdogTarget(page(playing()), watching) === null);
+}
+{
+  const finished = live(); finished.ended = true;
+  check('watchdogTarget: nothing playable on the page → null',
+    watchdogTarget(page(video(1280, 720, 0)), finished) === null);
+  check('watchdogTarget: empty page → null', watchdogTarget(page(), finished) === null);
+}
+check('watchdogTarget: no window open → null', watchdogTarget(page(playing()), null) === null);
+
+// --------------------------------------------- structural guarantees
+
+check('the comment stripper works', !/Content attributes are lowercase/.test(code));
+
+
 // The listener must guard against its own event: requestPictureInPicture()
 // makes the new element fire `playing` again.
-check('body: the handover guards against re-entry', /if \(handingOver \|\|/.test(source));
+// Not a search across the whole file: the same guard also sits in the
+// interval, so a loose regex stays green when the one that matters is gone.
+// It has to be inside handOverTo, and BEFORE the flag is set.
+const handOverSrc = cut('handOverTo')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+check('body: handOverTo refuses re-entry before it raises the flag',
+  handOverSrc.includes('if (handingOver) return;')
+  && handOverSrc.indexOf('if (handingOver) return;') < handOverSrc.indexOf('handingOver = true;'));
+
+// The interval must be tied to the window being open, or a Disney+ tab that
+// never uses Picture-in-Picture pays for a timer it will never need.
+check('body: the watchdog starts on enterpictureinpicture',
+  /addEventListener\('enterpictureinpicture',[\s\S]{0,400}?setInterval\(/.test(code));
+check('body: the watchdog stops on leavepictureinpicture',
+  /addEventListener\('leavepictureinpicture',[\s\S]{0,200}?stopWatchdog\(\)/.test(code));
+check('body: stopWatchdog actually clears the interval',
+  /function stopWatchdog\(\)[\s\S]{0,200}?clearInterval\(watchdog\)/.test(code));
+check('body: it gives up after MAX_FAILURES', /failures >= MAX_FAILURES\) stopWatchdog\(\)/.test(code));
+check('body: a successful handover resets the failure count',
+  /requestPictureInPicture\(\);\s*\n\s*failures = 0;/.test(code));
+check('body: Alt+P marks its own close, so it is not reported as a surprise',
+  /closingOurselves = true;/.test(code) && /if \(closingOurselves\) return;/.test(code));
 check('body: the handover listens in the capture phase (playing does not bubble)',
-  /addEventListener\('playing',[\s\S]{0,600}?\}, true\);/.test(source));
+  /addEventListener\('playing',[\s\S]{0,600}?\}, true\);/.test(code));
 
 // ------------------------------------------------------------------ result
 

@@ -3,7 +3,7 @@
 // @namespace    https://github.com/KrohnMi/disneyplus-pip
 // @updateURL    https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
 // @downloadURL  https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
-// @version      1.2.0
+// @version      1.3.0
 // @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available with Alt+P, and moves the floating window to the next episode when one ends.
 // @author       Michael Krohn
 // @license      MIT
@@ -73,7 +73,7 @@
   // the version depend on the very sandboxing this script avoids. The
   // checker asserts it matches `@version` in the header — two places that
   // must agree, so something has to hold them together.
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
 
   // With @all-frames the script also runs in sub-frames. Patching the same
   // document twice would stack the second patch on the first — harmless,
@@ -85,6 +85,13 @@
   // Content attributes are lowercase, even though the IDL property is
   // spelled `disablePictureInPicture`.
   const ATTRIBUTE = 'disablepictureinpicture';
+
+  // How often the slow path looks, and how many refusals in a row end it.
+  // One second is well inside the gap a player needs to swap episodes
+  // (measured: 1.0 to 1.9 s from tearing the old element down to the new one
+  // playing), and three refusals are enough to tell "not yet" from "never".
+  const WATCHDOG_MS = 1000;
+  const MAX_FAILURES = 3;
 
   /** True for a <video> — including one inside a shadow root or another document. */
   function isVideo(node) {
@@ -284,21 +291,96 @@
    * 2 above do not depend on this path at all.
    */
   let handingOver = false;
-  document.addEventListener('playing', async (e) => {
-    const next = e.target;
-    const current = document.pictureInPictureElement;
+  let failures = 0;
+  let watchdog = null;
+  let closingOurselves = false;
+
+  async function handOverTo(next) {
     // The guard matters: requestPictureInPicture() fires `playing` on the
     // new element again, and without it the handler would call itself.
-    if (handingOver || !shouldHandOver(current, next)) return;
+    if (handingOver) return;
     handingOver = true;
     unlock(next);
     try {
       await next.requestPictureInPicture();
+      failures = 0;
     } catch (error) {
-      console.warn('[Disney+ PiP] Could not move the window to the new video:',
-        error && error.name, error);
+      failures += 1;
+      console.warn('[Disney+ PiP] Could not move the window to the new video ('
+        + failures + '/' + MAX_FAILURES + '):', error && error.name, error);
+      if (failures >= MAX_FAILURES) stopWatchdog();
     } finally {
       handingOver = false;
+    }
+  }
+
+  // Fast path: the moment the next episode starts, move the window.
+  document.addEventListener('playing', (e) => {
+    if (handingOver || !shouldHandOver(document.pictureInPictureElement, e.target)) return;
+    handOverTo(e.target);
+  }, true);
+
+  /*
+   * SLOW PATH, and why there is one.
+   *
+   * The fast path assumes the `playing` event reaches this listener at a
+   * moment when the old element already counts as finished. On a tab that is
+   * visible that holds — six episode changes measured on 19 Dec 2026, every
+   * one handed over within 2 seconds. In the background it was reported not
+   * to work, and that could not be reproduced here: Claude in Chrome keeps
+   * the page visible, so the one condition that differs could not be set.
+   *
+   * This is therefore written against named possibilities, not against a
+   * diagnosis:
+   *
+   *   · the event arrives before the player has torn the old one down, so
+   *     `shouldHandOver` says no and nothing tries again
+   *   · the request is refused once, transiently
+   *   · the event never reaches this listener at all
+   *
+   * A one-second check covers all three without depending on any of them
+   * being the real cause. It runs ONLY while a floating window is open —
+   * started on `enterpictureinpicture`, stopped on `leavepictureinpicture`
+   * — so a Disney+ tab without Picture-in-Picture pays nothing for it, and
+   * it gives up after MAX_FAILURES rather than asking forever.
+   */
+  function watchdogTarget(root, current) {
+    if (!current) return null;
+    const next = playableVideo(root);
+    // Paused is the fast path's job: an element that has not started yet
+    // will fire `playing` in a moment. Only take over what is already
+    // running, so the window is never parked on a still frame.
+    if (!next || next.paused) return null;
+    return shouldHandOver(current, next) ? next : null;
+  }
+
+  function stopWatchdog() {
+    if (watchdog === null) return;
+    clearInterval(watchdog);
+    watchdog = null;
+  }
+
+  document.addEventListener('enterpictureinpicture', () => {
+    failures = 0;
+    if (watchdog !== null) return;
+    watchdog = setInterval(() => {
+      if (handingOver) return;
+      const next = watchdogTarget(document, document.pictureInPictureElement);
+      if (next) handOverTo(next);
+    }, WATCHDOG_MS);
+  }, true);
+
+  document.addEventListener('leavepictureinpicture', () => {
+    stopWatchdog();
+    if (closingOurselves) return;
+    // Measured on 19 Dec 2026: the window can close without anyone calling
+    // exitPictureInPicture() — the patched method logged no caller. After
+    // that nothing can bring it back on its own, because Chrome wants a
+    // keypress again. Saying so beats leaving you to wonder.
+    const running = playableVideo(document);
+    if (running && !running.paused) {
+      console.warn('[Disney+ PiP] The window closed while a video was still playing. '
+        + 'Nothing can reopen it without a keypress — press Alt+P.');
     }
   }, true);
 
@@ -317,8 +399,14 @@
     e.stopPropagation();
     unlock(video);
     try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else await video.requestPictureInPicture();
+      if (document.pictureInPictureElement) {
+        // Mark it, so the leave handler does not report your own keypress
+        // as the window closing on its own.
+        closingOurselves = true;
+        try { await document.exitPictureInPicture(); } finally { closingOurselves = false; }
+      } else {
+        await video.requestPictureInPicture();
+      }
     } catch (error) {
       // Most common case: NotAllowedError, because the page sees no user
       // activation right now. Swallowing it silently would be wrong — you

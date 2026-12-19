@@ -102,6 +102,21 @@ document, ended, or its source torn down. Without that gate the window would
 be snatched away from whatever you are watching the moment any other video
 starts, and a trailer playing on hover in a browse row is enough.
 
+There are two paths to it. The fast one reacts to the `playing` event; on a
+visible tab that handed over within two seconds in all six episode changes
+measured. The slow one is a one-second check that runs **only while a floating
+window is open** — started on `enterpictureinpicture`, stopped on
+`leavepictureinpicture` — and gives up after three refusals. It exists because
+a handover that was reported not to work on a backgrounded tab could not be
+reproduced here, and it covers the cases that can be named without knowing
+which one is real: the event arriving too early for the gate, a single
+transient refusal, and the event never arriving at all.
+
+Note that if the floating window **closes**, nothing can reopen it on its own
+— Chrome wants a keypress again. The window closing by itself has been seen
+once, without anything calling `exitPictureInPicture()`. The script says so in
+the console when it happens; press Alt+P to bring it back.
+
 ### Checking which build is running
 
 The script publishes its version on the page, so you never have to infer it
