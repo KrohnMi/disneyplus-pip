@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         Disney+: unlock Picture-in-Picture
-// @namespace    https://tampermonkey.mkrohn.dev/
-// @updateURL    https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.meta.js
-// @downloadURL  https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.user.js
-// @version      1.0.0
+// @namespace    https://github.com/KrohnMi/disneyplus-pip
+// @updateURL    https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
+// @downloadURL  https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
+// @version      1.0.1
 // @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available — through Chrome's own menu or with Alt+P.
 // @author       Michael Krohn
 // @license      MIT
-// @homepageURL  https://github.com/KrohnMi/userscripts
-// @supportURL   https://github.com/KrohnMi/userscripts/issues
+// @homepageURL  https://github.com/KrohnMi/disneyplus-pip
+// @supportURL   https://github.com/KrohnMi/disneyplus-pip/issues
 // @match        https://disneyplus.com/*
 // @match        https://*.disneyplus.com/*
 // @grant        none

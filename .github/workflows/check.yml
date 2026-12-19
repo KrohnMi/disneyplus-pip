@@ -1,0 +1,24 @@
+# Runs the userscript checker on every push and pull request.
+#
+# A push to `main` IS the release: raw.githubusercontent serves the file to
+# every installed copy within five minutes, with no staging copy in between.
+# So the check has to happen here — there is no deploy step left that could
+# run it first.
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Syntax
+        run: for f in *.user.js; do node --check "$f"; done
+      - name: Checks
+        run: for f in check-*.js; do node "$f"; done

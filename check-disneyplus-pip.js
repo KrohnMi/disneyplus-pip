@@ -185,11 +185,19 @@ check('header: @grant none (a grant would void the prototype patch)',
   (header.match(/^\/\/ @grant\s+(.+)$/gm) || []).length === 1 && field('grant') === 'none',
   field('grant'));
 
-// deploy.sh matches this line literally (two spaces after the field name).
-check('header: @downloadURL points at the delivery location',
-  header.includes('// @downloadURL  https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.user.js'));
-check('header: @updateURL points at the .meta.js',
-  field('updateURL') === 'https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.meta.js');
+// Updates come straight from GitHub, so both URLs have to point at THIS file
+// on the default branch — including its file name. Renaming the file without
+// touching the header would leave every installed copy checking a 404, and it
+// would never say so: Tampermonkey treats a failed update check as "nothing
+// new". Hence the file name is read from disk, not spelled out.
+const RAW_URL = 'https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/'
+  + path.basename(SOURCE_PATH);
+check('header: @downloadURL is the raw URL of this very file',
+  field('downloadURL') === RAW_URL, field('downloadURL'));
+check('header: @updateURL is the raw URL of this very file',
+  field('updateURL') === RAW_URL, field('updateURL'));
+check('header: @homepageURL is the repository',
+  field('homepageURL') === 'https://github.com/KrohnMi/disneyplus-pip', field('homepageURL'));
 
 // ------------------------------------------------------------- 2. isVideo
 

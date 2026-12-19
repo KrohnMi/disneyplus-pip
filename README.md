@@ -1,27 +1,25 @@
-# userscripts
+# Disney+: unlock Picture-in-Picture
 
-Tampermonkey userscripts. Each one is a single self-contained file, published
-to a self-hosted URL so Tampermonkey can update it on its own.
-
-| Script | What it does | Install |
-|---|---|---|
-| [`disneyplus-pip.user.js`](disneyplus-pip.user.js) | Keeps Picture-in-Picture available on Disney+ | [install](https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.user.js) |
-
-## Disney+: unlock Picture-in-Picture
+A Tampermonkey userscript that keeps Picture-in-Picture available on Disney+.
 
 Disney+ puts `disablepictureinpicture` on its `<video>` element, which removes
 the Picture-in-Picture entry from Chrome's context menu and from the media
-controls. The script takes it back off.
+controls. This script takes it back off — and keeps it off.
 
-**Install:** with Tampermonkey active, open
-<https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.user.js>. Updates are
-picked up automatically from that URL — nothing to re-install later.
+## Install
 
-**Use:** start a video, then either right-click it twice and choose
-Picture-in-Picture, use Chrome's media controls, or press **Alt+P**. Alt+P also
-closes the floating window again.
+With Tampermonkey active, open
+**[disneyplus-pip.user.js](https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js)**.
 
-### How it works, and why it is not just a MutationObserver
+Updates come from that same URL, so there is nothing to re-install later.
+
+## Use
+
+Start a video, then either right-click it twice and choose Picture-in-Picture,
+use Chrome's media controls, or press **Alt+P**. Alt+P closes the floating
+window again too.
+
+## How it works, and why it is not just a MutationObserver
 
 The player does not set the attribute once. It sets it again on every new
 `<video>`, and a single-page player builds a new one for every episode, trailer
@@ -48,16 +46,16 @@ changes nothing. Layer 1 works because its *setter* blocks the reflection.
 `@grant none` is deliberate: only without a grant does the script run in the
 page's own context, where `HTMLVideoElement.prototype` is the same object the
 Disney+ code uses. With a grant the patch would land in Tampermonkey's sandbox
-and do nothing — silently. That is checked by the test, because it is exactly
-the kind of change that looks harmless.
+and do nothing — silently. The test checks for it, because that is exactly the
+kind of change that looks harmless.
 
 There is no automatic Picture-in-Picture on tab switch: Chrome needs fresh user
 activation for `requestPictureInPicture()` and throws `NotAllowedError`
 otherwise. Pressing Alt+P *is* that activation.
 
-Not covered, on purpose: closed shadow roots (layers 1 and 2 still reach inside,
-only the sweep of layer 3 cannot) and `setAttributeNS` (the attribute has no
-namespace).
+Deliberately not covered: closed shadow roots (layers 1 and 2 still reach
+inside, only the sweep of layer 3 cannot) and `setAttributeNS` (the attribute
+has no namespace).
 
 ## Checks
 
@@ -65,32 +63,36 @@ namespace).
 node check-disneyplus-pip.js
 ```
 
-No browser needed. The checker cuts the real functions out of the userscript and
-runs them against a stand-in DOM in which `disablePictureInPicture` reflects the
-content attribute the way a browser does — so a patch that only fakes the getter
-fails the test. It also checks the metadata header, including `@grant none` and
-the `@downloadURL` that `deploy.sh` matches literally.
+No browser needed. The checker cuts the real functions out of the userscript
+and runs them against a stand-in DOM in which `disablePictureInPicture`
+reflects the content attribute the way a browser does — so a patch that only
+fakes the getter fails the test. It also checks the metadata header, including
+`@grant none` and the update URLs.
 
 The checker is verified by mutation: breaking any one of the guards in the
 userscript (removing the `setAttribute` guard, dropping the shadow-root
-recursion, adding a grant, …) makes it fail.
+recursion, adding a grant, renaming the attribute, …) makes it fail.
 
-## Publishing
+It runs on every push through [`.github/workflows/check.yml`](.github/workflows/check.yml),
+because a push to `main` is the release.
 
-```sh
-./deploy.sh --dry-run        # check, upload nothing
-./deploy.sh                  # publish every script
-./deploy.sh disneyplus-pip   # publish one
-```
+## Releasing
 
-`deploy.sh` ships the **committed** state (`git HEAD`), never the working copy,
-writes `<name>.user.js` plus a short `<name>.meta.js` to the VPS, and then reads
-the live `.meta.js` back to confirm the version that is actually being served.
-It refuses to publish a version that is not higher than the live one, since
-Tampermonkey would never fetch it.
+There is no deploy step. `main` **is** the update channel: the installed script
+fetches `disneyplus-pip.user.js` straight from `raw.githubusercontent.com`, so
+a push publishes it — within five minutes, which is how long that URL is
+cached.
 
-GitHub is the source of truth; `tampermonkey.mkrohn.dev` is the update channel
-the installed script talks to.
+Two things follow from that:
+
+- **Raise `@version`** in the header, or Tampermonkey will not fetch the new
+  file at all. It only updates when the version goes up.
+- **Do not push a half-finished `main`.** There is no staging copy between the
+  branch and everyone's browser.
+
+The repository has to stay public. Making it private would break every
+installed copy's update check, and Tampermonkey would not report it — a failed
+check looks the same as "nothing new".
 
 ## Licence
 
