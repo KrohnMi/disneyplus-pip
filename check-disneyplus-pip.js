@@ -47,6 +47,7 @@ class FakeElement {
     this.shadowRoot = null;
     this.offsetWidth = 0;
     this.offsetHeight = 0;
+    this.readyState = 0;
     this._attributes = new Map();
   }
 
@@ -134,7 +135,7 @@ const env = {
   unlockTree: null,
   patchProperty: null,
   patchAttributeSetters: null,
-  largestVideo: null,
+  playableVideo: null,
 };
 // eslint-disable-next-line no-new-func
 new Function('target', 'Object',
@@ -144,7 +145,7 @@ new Function('target', 'Object',
 )(env, Object);
 
 const {
-  isVideo, unlock, unlockTree, patchProperty, patchAttributeSetters, largestVideo,
+  isVideo, unlock, unlockTree, patchProperty, patchAttributeSetters, playableVideo,
 } = env;
 
 // ------------------------------------------------------------------ harness
@@ -324,27 +325,60 @@ check('unlockTree: null does not throw', unlockTree(null) === 0);
 }
 check('patchAttributeSetters: null → plain false', patchAttributeSetters(null) === false);
 
-// -------------------------------------------------------- 7. largestVideo
+// -------------------------------------------------------- 7. playableVideo
+
+/** A video with frames: size, plus a readyState Chrome would accept. */
+const video = (w, h, readyState = 4) => {
+  const v = new FakeVideo();
+  v.offsetWidth = w; v.offsetHeight = h; v.readyState = readyState;
+  return v;
+};
 
 {
   const root = new FakeElement('div');
-  const small = root.append(new FakeVideo());
-  small.offsetWidth = 320; small.offsetHeight = 180;
-  const big = root.append(new FakeVideo());
-  big.offsetWidth = 1920; big.offsetHeight = 1080;
-  const invisible = root.append(new FakeVideo());
+  const small = root.append(video(320, 180));
+  const big = root.append(video(1920, 1080));
+  const invisible = root.append(video(0, 0));
 
-  check('largestVideo: picks the largest area', largestVideo(root) === big);
-  check('largestVideo: an invisible one loses', largestVideo(root) !== invisible);
+  check('playableVideo: picks the largest area', playableVideo(root) === big);
+  check('playableVideo: an invisible one loses', playableVideo(root) !== invisible);
+  check('playableVideo: a smaller one is not picked', playableVideo(root) !== small);
 
   const host = root.append(new FakeElement('div'));
   host.shadowRoot = new FakeShadowRoot();
-  const huge = host.shadowRoot.append(new FakeVideo());
-  huge.offsetWidth = 3840; huge.offsetHeight = 2160;
-  check('largestVideo: finds one inside a shadow root too', largestVideo(root) === huge);
+  const huge = host.shadowRoot.append(video(3840, 2160));
+  check('playableVideo: finds one inside a shadow root too', playableVideo(root) === huge);
 }
-check('largestVideo: no video → null', largestVideo(new FakeElement('div')) === null);
-check('largestVideo: null does not throw', largestVideo(null) === null);
+
+// THE 19 DEC 2026 REGRESSION. On a Disney+ series page the hero trailer is a
+// full-size <video> with no source: 1280x720, readyState 0. Sorting by area
+// alone handed exactly that one to requestPictureInPicture(), which failed
+// with "Metadata for the video element are not loaded yet" — and to the user
+// the script simply looked broken.
+{
+  const root = new FakeElement('div');
+  const decoy = root.append(video(1280, 720, 0));
+  const playing = root.append(video(640, 360, 4));
+  check('playableVideo: a BIGGER video without metadata loses to a smaller playing one',
+    playableVideo(root) === playing);
+  check('playableVideo: … and the decoy is never returned', playableVideo(root) !== decoy);
+}
+{
+  // The series page before playback: the decoy is all there is. Returning it
+  // would throw; returning null lets the handler say what to do instead.
+  const root = new FakeElement('div');
+  root.append(video(1280, 720, 0));
+  check('playableVideo: only a decoy on the page → null', playableVideo(root) === null);
+}
+{
+  // HAVE_METADATA (1) is the boundary Chrome accepts, so it must pass.
+  const root = new FakeElement('div');
+  const metadataOnly = root.append(video(800, 450, 1));
+  check('playableVideo: readyState 1 (HAVE_METADATA) is enough',
+    playableVideo(root) === metadataOnly);
+}
+check('playableVideo: no video → null', playableVideo(new FakeElement('div')) === null);
+check('playableVideo: null does not throw', playableVideo(null) === null);
 
 // ------------------------------------------------------------------ result
 

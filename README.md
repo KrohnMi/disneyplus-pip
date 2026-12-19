@@ -15,9 +15,18 @@ Updates come from that same URL, so there is nothing to re-install later.
 
 ## Use
 
-Start a video, then either right-click it twice and choose Picture-in-Picture,
-use Chrome's media controls, or press **Alt+P**. Alt+P closes the floating
-window again too.
+**Start playback first, then press Alt+P.** The same key closes the floating
+window again.
+
+Playback has to be running: Chrome refuses `requestPictureInPicture()` on a
+video whose metadata is not loaded yet. On a series page, pressing Alt+P before
+you start an episode writes a line to the console saying so.
+
+Right-clicking the player does **not** get you there on Disney+. The player
+covers its `<video>` with a `pointer-actions` overlay, so the click never
+reaches the video and Chrome offers the page's context menu instead of the
+video one. The overlay does not cancel the event — it simply sits on top.
+That is why this script carries a hotkey at all.
 
 ## How it works, and why it is not just a MutationObserver
 
@@ -56,6 +65,29 @@ otherwise. Pressing Alt+P *is* that activation.
 Deliberately not covered: closed shadow roots (layers 1 and 2 still reach
 inside, only the sweep of layer 3 cannot) and `setAttributeNS` (the attribute
 has no namespace).
+
+### Which video gets picked
+
+Not the largest one — the largest one that actually has frames.
+
+A Disney+ series page carries a full-size 1280×720 `<video>` with no source at
+all for the hero trailer, and the player page keeps a 0×0 `<video>` next to the
+real one. Picking by area alone hands the trailer placeholder to
+`requestPictureInPicture()`, which fails with *"Metadata for the video element
+are not loaded yet"*. So candidates need `readyState >= HAVE_METADATA`, and if
+none qualifies the script says so instead of doing nothing.
+
+## Measured against the live site
+
+On 19 December 2026, Disney+ web player bundle 3.2.1, Brave on macOS:
+
+- The player calls `setAttribute('disablepictureinpicture', …)` from
+  `definePlayerComponent-BuCdgIv1.js` — twice per episode. Both calls were
+  swallowed, and the attribute never appeared in the DOM.
+- `document.pictureInPictureElement` was the playing `<video>` after Alt+P, on
+  a film and on a series episode.
+- The attribute is also kept off a `<video>` that the page creates itself and
+  sets the property on directly, which is layer 1 doing its job.
 
 ## Checks
 

@@ -3,7 +3,7 @@
 // @namespace    https://github.com/KrohnMi/disneyplus-pip
 // @updateURL    https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
 // @downloadURL  https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
-// @version      1.0.1
+// @version      1.1.0
 // @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available — through Chrome's own menu or with Alt+P.
 // @author       Michael Krohn
 // @license      MIT
@@ -163,8 +163,23 @@
     return patched;
   }
 
-  /** The visually largest video — ads and player can put several in the tree. */
-  function largestVideo(root) {
+  /**
+   * The video to hand to Picture-in-Picture: the largest one that actually
+   * has frames.
+   *
+   * SIZE ALONE PICKS THE WRONG ONE. A Disney+ series page carries a
+   * full-size 1280x720 <video> with no source at all for the hero trailer.
+   * It is the biggest video in the document and wins every area comparison,
+   * but `requestPictureInPicture()` on it fails with
+   *
+   *     InvalidStateError: Metadata for the video element are not loaded yet
+   *
+   * — measured on /de-de/browse/entity-… on 19 Dec 2026. The player page has
+   * a second decoy of its own: a 0x0 <video> that sits next to the real one.
+   * `HAVE_METADATA` (1) is the lowest state at which Chrome accepts the call,
+   * so anything below it is not a candidate, however large it looks.
+   */
+  function playableVideo(root) {
     const found = [];
     const collect = (node) => {
       if (!node || typeof node.querySelectorAll !== 'function') return;
@@ -175,7 +190,9 @@
     };
     collect(root);
     const area = (v) => (v.offsetWidth || 0) * (v.offsetHeight || 0);
-    return found.sort((a, b) => area(b) - area(a))[0] || null;
+    return found
+      .filter((v) => (v.readyState || 0) >= 1)
+      .sort((a, b) => area(b) - area(a))[0] || null;
   }
 
   // ------------------------------------------------------------------ setup
@@ -207,8 +224,14 @@
   // Alt+P toggles. `capture: true` so the player cannot grab the key first.
   document.addEventListener('keydown', async (e) => {
     if (!e.altKey || e.code !== 'KeyP' || e.ctrlKey || e.metaKey) return;
-    const video = largestVideo(document);
-    if (!video) return;
+    const video = playableVideo(document);
+    if (!video) {
+      // Say it instead of doing nothing: pressing the key on a page whose
+      // video has not started is the most likely way to meet this script,
+      // and a silent no-op looks exactly like a broken script.
+      console.warn('[Disney+ PiP] No video with loaded metadata here — start playback first.');
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     unlock(video);
