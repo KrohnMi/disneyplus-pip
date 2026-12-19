@@ -1,0 +1,225 @@
+// ==UserScript==
+// @name         Disney+: unlock Picture-in-Picture
+// @namespace    https://tampermonkey.mkrohn.dev/
+// @updateURL    https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.meta.js
+// @downloadURL  https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.user.js
+// @version      1.0.0
+// @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available — through Chrome's own menu or with Alt+P.
+// @author       Michael Krohn
+// @license      MIT
+// @homepageURL  https://github.com/KrohnMi/userscripts
+// @supportURL   https://github.com/KrohnMi/userscripts/issues
+// @match        https://disneyplus.com/*
+// @match        https://*.disneyplus.com/*
+// @grant        none
+// @run-at       document-start
+// @all-frames   true
+// ==/UserScript==
+
+/*
+ * WHY THREE LAYERS AND NOT JUST THE OBSERVER.
+ *
+ * Disney+ does not set `disablepictureinpicture` once, it sets it again on
+ * every new <video> — and a single-page player rebuilds that element for
+ * every episode, trailer and ad break. A MutationObserver on its own can
+ * therefore only ever clean up AFTERWARDS: at least one microtask sits
+ * between the attribute being set and being removed, and that is exactly
+ * the window in which Chrome decides whether the Picture-in-Picture entry
+ * shows up in the context menu at all. So setting it is never allowed to
+ * happen in the first place:
+ *
+ *   1. `HTMLVideoElement.prototype.disablePictureInPicture` gets a setter
+ *      that swallows assignments
+ *   2. `setAttribute`/`toggleAttribute` ignore the attribute name, but only
+ *      on <video> — everything else passes through untouched
+ *   3. the observer stays as a net for the one path 1 and 2 do not cover:
+ *      markup that already carries the attribute when the parser hands it
+ *      over (innerHTML, server-rendered HTML)
+ *
+ * WHAT COUNTS IS THE ATTRIBUTE IN THE DOM, NOT THE JS PROPERTY. Chrome reads
+ * its internal state from the content attribute; forcing a getter to `false`
+ * changes NOTHING about the menu by itself. Layer 1 works not through its
+ * getter but because its setter stops the reflection into the attribute. The
+ * getter is cosmetics for page code that reads its own flag back.
+ *
+ * `@grant none` IS DELIBERATE. Only without a grant does the script run in
+ * the page's own context — and only there are `HTMLVideoElement.prototype`
+ * and `Element.prototype` the same objects the Disney+ code uses. With a
+ * grant the patch would land in Tampermonkey's sandbox and the page would
+ * never notice. That also rules out a menu command
+ * (`GM_registerMenuCommand`), which would pull in a grant.
+ *
+ * NO AUTOMATIC PICTURE-IN-PICTURE on tab switch: Chrome requires fresh user
+ * activation for `requestPictureInPicture()` and throws NotAllowedError
+ * without it. Pressing Alt+P is that activation.
+ *
+ * Deliberately not covered:
+ *   · CLOSED shadow roots. Layers 1 and 2 still apply there (they hang off
+ *     the prototype, not off a place in the tree); only layer 3's sweep
+ *     cannot reach inside. Forcing `attachShadow` to `open` would change
+ *     third-party behaviour for a gap nobody has run into yet.
+ *   · `setAttributeNS`. The attribute has no namespace; setting it that way
+ *     would be a detour the player does not take.
+ */
+
+(() => {
+  'use strict';
+
+  // With @all-frames the script also runs in sub-frames. Patching the same
+  // document twice would stack the second patch on the first — harmless,
+  // but pointless.
+  if (window.__disneyPipUnlocked) return;
+  window.__disneyPipUnlocked = true;
+
+  // Content attributes are lowercase, even though the IDL property is
+  // spelled `disablePictureInPicture`.
+  const ATTRIBUTE = 'disablepictureinpicture';
+
+  /** True for a <video> — including one inside a shadow root or another document. */
+  function isVideo(node) {
+    return !!node
+      && node.nodeType === 1
+      && String(node.tagName || '').toUpperCase() === 'VIDEO';
+  }
+
+  /**
+   * Unlocks a SINGLE element. Returns whether there was anything to do, so
+   * the observer does not claim to have changed something on every pass.
+   */
+  function unlock(node) {
+    if (!isVideo(node) || !node.hasAttribute(ATTRIBUTE)) return false;
+    node.removeAttribute(ATTRIBUTE);
+    return true;
+  }
+
+  /**
+   * Unlocks a whole subtree, open shadow roots included. Runs on startup and
+   * for freshly inserted nodes only, never across the whole document on
+   * every mutation — the player reshuffles its markup constantly, and a full
+   * sweep per mutation would be noticeable on a page this size.
+   */
+  function unlockTree(root) {
+    let count = 0;
+    if (!root) return count;
+    if (unlock(root)) count += 1;
+    if (typeof root.querySelectorAll !== 'function') return count;
+    for (const video of root.querySelectorAll('video')) {
+      if (unlock(video)) count += 1;
+    }
+    for (const element of root.querySelectorAll('*')) {
+      if (element.shadowRoot) count += unlockTree(element.shadowRoot);
+    }
+    return count;
+  }
+
+  /** Layer 1: assignments to the property go nowhere. */
+  function patchProperty(proto) {
+    if (!proto) return false;
+    const original = Object.getOwnPropertyDescriptor(proto, 'disablePictureInPicture');
+    // No descriptor means the browser does not know the lock at all — then
+    // there is nothing to unlock either. Not configurable: hands off,
+    // `defineProperty` would throw and take the rest of the script with it.
+    if (!original || !original.configurable) return false;
+    Object.defineProperty(proto, 'disablePictureInPicture', {
+      configurable: true,
+      enumerable: original.enumerable,
+      get() { return false; },
+      set() { /* swallowed */ },
+    });
+    return true;
+  }
+
+  /** Layer 2: `setAttribute`/`toggleAttribute` ignore the name on <video>. */
+  function patchAttributeSetters(proto) {
+    if (!proto) return false;
+    let patched = false;
+
+    const originalSet = proto.setAttribute;
+    if (typeof originalSet === 'function' && !originalSet.__pipPatched) {
+      const setAttribute = function (name, value) {
+        if (isVideo(this) && String(name).toLowerCase() === ATTRIBUTE) return undefined;
+        return originalSet.call(this, name, value);
+      };
+      setAttribute.__pipPatched = true;
+      proto.setAttribute = setAttribute;
+      patched = true;
+    }
+
+    const originalToggle = proto.toggleAttribute;
+    if (typeof originalToggle === 'function' && !originalToggle.__pipPatched) {
+      const toggleAttribute = function (name, force) {
+        // Do not just return `false`: the return value promises whether the
+        // attribute is set AFTERWARDS — and it never is.
+        if (isVideo(this) && String(name).toLowerCase() === ATTRIBUTE) return false;
+        return arguments.length > 1
+          ? originalToggle.call(this, name, force)
+          : originalToggle.call(this, name);
+      };
+      toggleAttribute.__pipPatched = true;
+      proto.toggleAttribute = toggleAttribute;
+      patched = true;
+    }
+
+    return patched;
+  }
+
+  /** The visually largest video — ads and player can put several in the tree. */
+  function largestVideo(root) {
+    const found = [];
+    const collect = (node) => {
+      if (!node || typeof node.querySelectorAll !== 'function') return;
+      found.push(...node.querySelectorAll('video'));
+      for (const element of node.querySelectorAll('*')) {
+        if (element.shadowRoot) collect(element.shadowRoot);
+      }
+    };
+    collect(root);
+    const area = (v) => (v.offsetWidth || 0) * (v.offsetHeight || 0);
+    return found.sort((a, b) => area(b) - area(a))[0] || null;
+  }
+
+  // ------------------------------------------------------------------ setup
+
+  patchProperty(window.HTMLVideoElement && window.HTMLVideoElement.prototype);
+  patchAttributeSetters(window.Element && window.Element.prototype);
+
+  // Observe `document`, not `document.documentElement`: at @run-at
+  // document-start the <html> element may not exist yet, the Document object
+  // always does.
+  new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        unlock(record.target);
+        continue;
+      }
+      for (const node of record.addedNodes) unlockTree(node);
+    }
+  }).observe(document, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: [ATTRIBUTE],
+  });
+
+  unlockTree(document);
+  document.addEventListener('DOMContentLoaded', () => unlockTree(document), { once: true });
+
+  // Alt+P toggles. `capture: true` so the player cannot grab the key first.
+  document.addEventListener('keydown', async (e) => {
+    if (!e.altKey || e.code !== 'KeyP' || e.ctrlKey || e.metaKey) return;
+    const video = largestVideo(document);
+    if (!video) return;
+    e.preventDefault();
+    e.stopPropagation();
+    unlock(video);
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else await video.requestPictureInPicture();
+    } catch (error) {
+      // Most common case: NotAllowedError, because the page sees no user
+      // activation right now. Swallowing it silently would be wrong — you
+      // would go looking for the bug in the patch instead of the keypress.
+      console.warn('[Disney+ PiP] Picture-in-Picture refused:', error && error.name, error);
+    }
+  }, true);
+})();

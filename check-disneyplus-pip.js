@@ -1,0 +1,347 @@
+#!/usr/bin/env node
+/*
+ * Checks `disneyplus-pip.user.js` without a browser.
+ *
+ * It runs the REAL functions from the source file: they are cut out of the
+ * file and executed against a rebuilt DOM. A copy of the logic inside this
+ * test would only ever confirm itself.
+ *
+ * The stand-in DOM reproduces the one detail that matters: the IDL property
+ * `disablePictureInPicture` REFLECTS the content attribute, the way it does
+ * in a browser. Only because of that can this test show that layer 1 does
+ * not merely fake a getter but stops the reflection into the attribute —
+ * and the attribute is what Chrome reads.
+ *
+ *     node check-disneyplus-pip.js
+ */
+const fs = require('fs');
+const path = require('path');
+
+const SOURCE_PATH = path.join(__dirname, 'disneyplus-pip.user.js');
+const source = fs.readFileSync(SOURCE_PATH, 'utf8');
+
+/** Cuts one function out of the source, counting braces. */
+function cut(name) {
+  const start = source.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error(name + ' not found in source');
+  let depth = 0;
+  let i = source.indexOf('{', start);
+  if (i < 0) throw new Error(name + ': no body found');
+  for (; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  throw new Error(name + ': body never closed');
+}
+
+// ------------------------------------------------------------- stand-in DOM
+
+class FakeElement {
+  constructor(tagName) {
+    this.tagName = String(tagName).toUpperCase();
+    this.nodeType = 1;
+    this.childNodes = [];
+    this.shadowRoot = null;
+    this.offsetWidth = 0;
+    this.offsetHeight = 0;
+    this._attributes = new Map();
+  }
+
+  append(child) {
+    this.childNodes.push(child);
+    return child;
+  }
+
+  hasAttribute(name) {
+    return this._attributes.has(String(name).toLowerCase());
+  }
+
+  getAttribute(name) {
+    const value = this._attributes.get(String(name).toLowerCase());
+    return value === undefined ? null : value;
+  }
+
+  setAttribute(name, value) {
+    this._attributes.set(String(name).toLowerCase(), String(value));
+  }
+
+  removeAttribute(name) {
+    this._attributes.delete(String(name).toLowerCase());
+  }
+
+  toggleAttribute(name, force) {
+    const key = String(name).toLowerCase();
+    const next = arguments.length > 1 ? !!force : !this._attributes.has(key);
+    if (next) this._attributes.set(key, '');
+    else this._attributes.delete(key);
+    return next;
+  }
+
+  /** Only what the script needs: a tag name or `*`. */
+  querySelectorAll(selector) {
+    const hits = [];
+    const walk = (node) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType !== 1) continue;
+        if (selector === '*' || child.tagName === selector.toUpperCase()) hits.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return hits;
+  }
+}
+
+class FakeVideo extends FakeElement {
+  constructor() {
+    super('video');
+  }
+}
+
+// Like the browser: the property reflects the attribute in BOTH directions.
+Object.defineProperty(FakeVideo.prototype, 'disablePictureInPicture', {
+  configurable: true,
+  enumerable: true,
+  get() { return this.hasAttribute('disablepictureinpicture'); },
+  set(value) {
+    if (value) this.setAttribute('disablepictureinpicture', '');
+    else this.removeAttribute('disablepictureinpicture');
+  },
+});
+
+/** A shadow root behaves here like an element without a tag name of its own. */
+class FakeShadowRoot extends FakeElement {
+  constructor() {
+    super('#shadow-root');
+    this.nodeType = 11;
+  }
+}
+
+// --------------------------------------------------------- load the functions
+
+// The attribute name comes from the source too. If the test spelled it out,
+// the source could change it and the test would stay green.
+const ATTRIBUTE_LINE = source.match(/^\s*const ATTRIBUTE = '[^']+';$/m);
+if (!ATTRIBUTE_LINE) throw new Error('const ATTRIBUTE not found in source');
+const ATTRIBUTE = ATTRIBUTE_LINE[0].match(/'([^']+)'/)[1];
+
+const env = {
+  isVideo: null,
+  unlock: null,
+  unlockTree: null,
+  patchProperty: null,
+  patchAttributeSetters: null,
+  largestVideo: null,
+};
+// eslint-disable-next-line no-new-func
+new Function('target', 'Object',
+  ATTRIBUTE_LINE[0] + '\n'
+  + Object.keys(env).map(cut).join('\n')
+  + '\n' + Object.keys(env).map((n) => `target.${n} = ${n};`).join('\n'),
+)(env, Object);
+
+const {
+  isVideo, unlock, unlockTree, patchProperty, patchAttributeSetters, largestVideo,
+} = env;
+
+// ------------------------------------------------------------------ harness
+
+let failures = 0;
+let checked = 0;
+
+function check(name, condition, extra) {
+  checked += 1;
+  if (condition) return;
+  failures += 1;
+  console.error('✗ ' + name + (extra === undefined ? '' : '  (' + extra + ')'));
+}
+
+const locked = () => {
+  const v = new FakeVideo();
+  v.setAttribute(ATTRIBUTE, '');
+  return v;
+};
+
+// ------------------------------------------------------- 1. metadata header
+
+const header = source.slice(0, source.indexOf('==/UserScript=='));
+const field = (name) => {
+  const hit = header.match(new RegExp('^// @' + name + '\\s+(.+)$', 'm'));
+  return hit ? hit[1].trim() : null;
+};
+
+check('header: @version present', /^\d+\.\d+\.\d+$/.test(field('version') || ''), field('version'));
+check('header: @run-at document-start', field('run-at') === 'document-start', field('run-at'));
+check('header: @match covers disneyplus.com',
+  /^\/\/ @match\s+https:\/\/\*\.disneyplus\.com\/\*$/m.test(header));
+
+// Not a formality: WITH a grant the script runs in Tampermonkey's sandbox
+// and patches prototypes the page never uses. The unlock would do nothing
+// at all — without any warning.
+check('header: @grant none (a grant would void the prototype patch)',
+  (header.match(/^\/\/ @grant\s+(.+)$/gm) || []).length === 1 && field('grant') === 'none',
+  field('grant'));
+
+// deploy.sh matches this line literally (two spaces after the field name).
+check('header: @downloadURL points at the delivery location',
+  header.includes('// @downloadURL  https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.user.js'));
+check('header: @updateURL points at the .meta.js',
+  field('updateURL') === 'https://tampermonkey.mkrohn.dev/userscript/disneyplus-pip.meta.js');
+
+// ------------------------------------------------------------- 2. isVideo
+
+check('isVideo: <video> yes', isVideo(new FakeVideo()) === true);
+check('isVideo: <div> no', isVideo(new FakeElement('div')) === false);
+check('isVideo: null no', isVideo(null) === false);
+check('isVideo: text node no', isVideo({ nodeType: 3, tagName: 'VIDEO' }) === false);
+
+// -------------------------------------------------------------- 3. unlock
+
+{
+  const v = locked();
+  check('unlock: reports the change', unlock(v) === true);
+  check('unlock: attribute is gone', v.hasAttribute(ATTRIBUTE) === false);
+  check('unlock: second pass reports nothing', unlock(v) === false);
+}
+{
+  const d = new FakeElement('div');
+  d.setAttribute(ATTRIBUTE, '');
+  check('unlock: leaves non-videos alone',
+    unlock(d) === false && d.hasAttribute(ATTRIBUTE));
+}
+
+// ---------------------------------------------------------- 4. unlockTree
+
+{
+  const root = new FakeElement('div');
+  const wrapper = root.append(new FakeElement('div'));
+  const v1 = wrapper.append(locked());
+  const v2 = root.append(locked());
+  const free = root.append(new FakeVideo());
+
+  const host = root.append(new FakeElement('div'));
+  host.shadowRoot = new FakeShadowRoot();
+  const v3 = host.shadowRoot.append(locked());
+
+  check('unlockTree: counts only the actually locked ones', unlockTree(root) === 3);
+  check('unlockTree: deeply nested video freed', !v1.hasAttribute(ATTRIBUTE));
+  check('unlockTree: direct child freed', !v2.hasAttribute(ATTRIBUTE));
+  check('unlockTree: video in an open shadow root freed', !v3.hasAttribute(ATTRIBUTE));
+  check('unlockTree: already free video untouched', !free.hasAttribute(ATTRIBUTE));
+}
+{
+  // The observer hands over addedNodes directly — that includes the <video>
+  // itself, not only a container.
+  const v = locked();
+  check('unlockTree: root is the video itself', unlockTree(v) === 1);
+  check('unlockTree: … and free afterwards', !v.hasAttribute(ATTRIBUTE));
+}
+check('unlockTree: text node without querySelectorAll does not throw',
+  unlockTree({ nodeType: 3 }) === 0);
+check('unlockTree: null does not throw', unlockTree(null) === 0);
+
+// ------------------------------------------------------- 5. patchProperty
+
+{
+  class Proto extends FakeElement {}
+  Object.defineProperty(Proto.prototype, 'disablePictureInPicture',
+    Object.getOwnPropertyDescriptor(FakeVideo.prototype, 'disablePictureInPicture'));
+
+  const before = new Proto('video');
+  before.disablePictureInPicture = true;
+  check('patchProperty: UNPATCHED the assignment reflects into the attribute',
+    before.hasAttribute(ATTRIBUTE) === true);
+
+  check('patchProperty: reports success', patchProperty(Proto.prototype) === true);
+
+  const v = new Proto('video');
+  v.disablePictureInPicture = true;
+  check('patchProperty: assignment NO LONGER sets the attribute',
+    v.hasAttribute(ATTRIBUTE) === false);
+  check('patchProperty: getter reports false', v.disablePictureInPicture === false);
+}
+{
+  // If the browser does not know the lock, there is nothing to patch — and
+  // certainly no crash that takes the rest of the script down with it.
+  class Without extends FakeElement {}
+  check('patchProperty: no descriptor → plain false', patchProperty(Without.prototype) === false);
+  check('patchProperty: null → plain false', patchProperty(null) === false);
+}
+{
+  class Fixed extends FakeElement {}
+  Object.defineProperty(Fixed.prototype, 'disablePictureInPicture', {
+    configurable: false, get() { return true; },
+  });
+  let threw = false;
+  let result = null;
+  try { result = patchProperty(Fixed.prototype); } catch (e) { threw = true; }
+  check('patchProperty: non-configurable → false instead of an exception',
+    threw === false && result === false);
+}
+
+// ----------------------------------------------- 6. patchAttributeSetters
+
+{
+  class Proto extends FakeElement {}
+  check('patchAttributeSetters: reports success', patchAttributeSetters(Proto.prototype) === true);
+  check('patchAttributeSetters: second pass does not patch again',
+    patchAttributeSetters(Proto.prototype) === false);
+
+  const v = new Proto('video');
+  v.setAttribute(ATTRIBUTE, '');
+  check('setAttribute: the lock is ignored on <video>', v.hasAttribute(ATTRIBUTE) === false);
+
+  // Casing: this is how the real Disney+ code spells it.
+  v.setAttribute('disablePictureInPicture', 'true');
+  check('setAttribute: ignored in camelCase too', v.hasAttribute(ATTRIBUTE) === false);
+
+  v.setAttribute('controls', '');
+  check('setAttribute: other attributes pass through', v.hasAttribute('controls') === true);
+
+  const d = new Proto('div');
+  d.setAttribute(ATTRIBUTE, '');
+  check('setAttribute: unchanged on non-videos', d.hasAttribute(ATTRIBUTE) === true);
+
+  check('toggleAttribute: reports false …', v.toggleAttribute(ATTRIBUTE) === false);
+  check('toggleAttribute: … and sets nothing', v.hasAttribute(ATTRIBUTE) === false);
+  check('toggleAttribute: force=true does not set it either',
+    v.toggleAttribute(ATTRIBUTE, true) === false && v.hasAttribute(ATTRIBUTE) === false);
+  check('toggleAttribute: other attributes toggle normally',
+    v.toggleAttribute('muted') === true && v.hasAttribute('muted') === true);
+  check('toggleAttribute: force=false clears another attribute',
+    v.toggleAttribute('muted', false) === false && v.hasAttribute('muted') === false);
+}
+check('patchAttributeSetters: null → plain false', patchAttributeSetters(null) === false);
+
+// -------------------------------------------------------- 7. largestVideo
+
+{
+  const root = new FakeElement('div');
+  const small = root.append(new FakeVideo());
+  small.offsetWidth = 320; small.offsetHeight = 180;
+  const big = root.append(new FakeVideo());
+  big.offsetWidth = 1920; big.offsetHeight = 1080;
+  const invisible = root.append(new FakeVideo());
+
+  check('largestVideo: picks the largest area', largestVideo(root) === big);
+  check('largestVideo: an invisible one loses', largestVideo(root) !== invisible);
+
+  const host = root.append(new FakeElement('div'));
+  host.shadowRoot = new FakeShadowRoot();
+  const huge = host.shadowRoot.append(new FakeVideo());
+  huge.offsetWidth = 3840; huge.offsetHeight = 2160;
+  check('largestVideo: finds one inside a shadow root too', largestVideo(root) === huge);
+}
+check('largestVideo: no video → null', largestVideo(new FakeElement('div')) === null);
+check('largestVideo: null does not throw', largestVideo(null) === null);
+
+// ------------------------------------------------------------------ result
+
+if (failures) {
+  console.error('\n' + failures + ' of ' + checked + ' checks failed.');
+  process.exit(1);
+}
+console.log('✓ ' + checked + ' checks passed.');
