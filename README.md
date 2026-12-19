@@ -77,6 +77,18 @@ real one. Picking by area alone hands the trailer placeholder to
 are not loaded yet"*. So candidates need `readyState >= HAVE_METADATA`, and if
 none qualifies the script says so instead of doing nothing.
 
+### Checking which build is running
+
+The script publishes its version on the page, so you never have to infer it
+from behaviour. In the console on any Disney+ tab:
+
+```js
+window.__disneyPipUnlocked   // "1.1.1", or undefined if the script is not active
+```
+
+The constant in the body and `@version` in the header are two places that have
+to agree; the checker fails if they drift apart, in either direction.
+
 ## Measured against the live site
 
 On 19 December 2026, Disney+ web player bundle 3.2.1, Brave on macOS:

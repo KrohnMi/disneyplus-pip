@@ -175,6 +175,18 @@ const field = (name) => {
 };
 
 check('header: @version present', /^\d+\.\d+\.\d+$/.test(field('version') || ''), field('version'));
+
+// The version lives twice: in the header, where Tampermonkey reads it, and
+// in the body, where the page reads it off `window.__disneyPipUnlocked`. If
+// they drift apart the marker lies, and it lies in the one situation it
+// exists for — checking whether an update arrived.
+const versionLine = source.match(/^\s*const VERSION = '([^']+)';$/m);
+check('body: const VERSION exists', !!versionLine);
+check('body: VERSION matches @version in the header',
+  !!versionLine && versionLine[1] === field('version'),
+  versionLine ? versionLine[1] + ' vs ' + field('version') : 'missing');
+check('body: the marker is set to VERSION, not to true',
+  /window\.__disneyPipUnlocked = VERSION;/.test(source));
 check('header: @run-at document-start', field('run-at') === 'document-start', field('run-at'));
 check('header: @match covers disneyplus.com',
   /^\/\/ @match\s+https:\/\/\*\.disneyplus\.com\/\*$/m.test(header));

@@ -3,7 +3,7 @@
 // @namespace    https://github.com/KrohnMi/disneyplus-pip
 // @updateURL    https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
 // @downloadURL  https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
-// @version      1.1.0
+// @version      1.1.1
 // @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available — through Chrome's own menu or with Alt+P.
 // @author       Michael Krohn
 // @license      MIT
@@ -65,11 +65,22 @@
 (() => {
   'use strict';
 
+  // Published on the page as `window.__disneyPipUnlocked`, so "did the
+  // update arrive?" is one lookup instead of an experiment on the player.
+  //
+  // Spelled out rather than read from `GM_info`: that object only exists by
+  // Tampermonkey's grace under `@grant none`, and reaching for it would make
+  // the version depend on the very sandboxing this script avoids. The
+  // checker asserts it matches `@version` in the header — two places that
+  // must agree, so something has to hold them together.
+  const VERSION = '1.1.1';
+
   // With @all-frames the script also runs in sub-frames. Patching the same
   // document twice would stack the second patch on the first — harmless,
-  // but pointless.
+  // but pointless. A non-empty version string is truthy, so it doubles as
+  // the marker.
   if (window.__disneyPipUnlocked) return;
-  window.__disneyPipUnlocked = true;
+  window.__disneyPipUnlocked = VERSION;
 
   // Content attributes are lowercase, even though the IDL property is
   // spelled `disablePictureInPicture`.
