@@ -117,6 +117,34 @@ Note that if the floating window **closes**, nothing can reopen it on its own
 once, without anything calling `exitPictureInPicture()`. The script says so in
 the console when it happens; press Alt+P to bring it back.
 
+### The trace
+
+While a floating window is open, the script records its own events — the
+window opening and closing, each handover attempt and its outcome, the
+player swapping `<video>` elements, and whether the page was visible at the
+time. The last 60 entries, readable from any Disney+ tab:
+
+```js
+JSON.parse(localStorage.disneyPipTrace)
+// [{ t: 91233, v: "h", e: "playing-handover", pip: "hivePlayer1:rs0:detached", d: "hivePlayer2:rs4" }, …]
+```
+
+`t` is milliseconds since the page loaded, `v` is `v`isible or `h`idden, `e`
+the event, `pip` the element the window was on, `d` whatever the event is
+about.
+
+It is in `localStorage` rather than only on `window` for a reason: automation
+cannot put a tab in the background — a page driven that way reports `visible`
+throughout and never fires `visibilitychange`, even with another tab of the
+same window in front. A trace living only in that tab's page is therefore
+unreachable from outside, while `localStorage` is shared across tabs of the
+same origin and can be read afterwards.
+
+Only this script's own events go in: timestamps, visibility, and the ids the
+player gives its `<video>` elements. No titles, no addresses, nothing about
+what is being watched. An ordinary visit without Picture-in-Picture writes
+nothing at all.
+
 ### Checking which build is running
 
 The script publishes its version on the page, so you never have to infer it

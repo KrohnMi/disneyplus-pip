@@ -514,6 +514,37 @@ const playing = (w = 1280, h = 720) => {
 }
 check('watchdogTarget: no window open → null', watchdogTarget(page(playing()), null) === null);
 
+// ------------------------------------------------- 10. the trace
+
+// `note` is wired to events, so it is checked where it must appear and what
+// it must not do.
+const noteSrc = cut('note').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+check('trace: writes nothing unless a window is open (or forced)',
+  /if \(!pip && !force\) return;/.test(noteSrc));
+check('trace: keeps only the last TRACE_MAX entries',
+  /trace\.length > TRACE_MAX/.test(noteSrc) && /slice\(-TRACE_MAX\)/.test(noteSrc));
+check('trace: a failing localStorage cannot take the script down',
+  /try \{ localStorage\.setItem/.test(noteSrc) && /catch/.test(noteSrc));
+check('trace: also reachable on the page as __disneyPipTrace',
+  /window\.__disneyPipTrace = trace;/.test(noteSrc));
+
+// What it records: our own events and the player's element ids. Nothing
+// about what is being watched — no title, no address, no id from the URL.
+check('trace: does not record the address',
+  !/note\([^)]*location/.test(code) && !/note\([^)]*document\.title/.test(code));
+check('trace: sketch() reports only technical state',
+  !/location|title|src|currentSrc/.test(cut('sketch')));
+
+for (const ereignis of ['request', 'accepted', 'refused', 'enter', 'leave',
+  'playing-handover', 'playing-ignored', 'gave-up', 'video-added', 'video-removed',
+  'visibility']) {
+  check("trace: records '" + ereignis + "'", code.includes("note('" + ereignis + "'"));
+}
+// The decisive one: when the fast path declines, the trace has to say so,
+// otherwise a failure looks exactly like nothing having happened.
+check('trace: a declined handover is recorded, not silently dropped',
+  /note\('playing-ignored'[\s\S]{0,40}?return;/.test(code));
+
 // --------------------------------------------- structural guarantees
 
 check('the comment stripper works', !/Content attributes are lowercase/.test(code));
@@ -538,7 +569,8 @@ check('body: the watchdog stops on leavepictureinpicture',
   /addEventListener\('leavepictureinpicture',[\s\S]{0,200}?stopWatchdog\(\)/.test(code));
 check('body: stopWatchdog actually clears the interval',
   /function stopWatchdog\(\)[\s\S]{0,200}?clearInterval\(watchdog\)/.test(code));
-check('body: it gives up after MAX_FAILURES', /failures >= MAX_FAILURES\) stopWatchdog\(\)/.test(code));
+check('body: it gives up after MAX_FAILURES',
+  /failures >= MAX_FAILURES\)[\s\S]{0,60}?stopWatchdog\(\)/.test(code));
 check('body: a successful handover resets the failure count',
   /requestPictureInPicture\(\);\s*\n\s*failures = 0;/.test(code));
 check('body: Alt+P marks its own close, so it is not reported as a surprise',

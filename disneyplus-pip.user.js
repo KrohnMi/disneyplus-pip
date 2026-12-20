@@ -3,7 +3,7 @@
 // @namespace    https://github.com/KrohnMi/disneyplus-pip
 // @updateURL    https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
 // @downloadURL  https://raw.githubusercontent.com/KrohnMi/disneyplus-pip/main/disneyplus-pip.user.js
-// @version      1.3.0
+// @version      1.4.0
 // @description  Strips disablepictureinpicture from the Disney+ player so Picture-in-Picture stays available with Alt+P, and moves the floating window to the next episode when one ends.
 // @author       Michael Krohn
 // @license      MIT
@@ -73,7 +73,7 @@
   // the version depend on the very sandboxing this script avoids. The
   // checker asserts it matches `@version` in the header — two places that
   // must agree, so something has to hold them together.
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
 
   // With @all-frames the script also runs in sub-frames. Patching the same
   // document twice would stack the second patch on the first — harmless,
@@ -92,6 +92,66 @@
   // playing), and three refusals are enough to tell "not yet" from "never".
   const WATCHDOG_MS = 1000;
   const MAX_FAILURES = 3;
+
+  /*
+   * A SHORT TRACE, KEPT IN localStorage. Why it is worth the lines.
+   *
+   * The handover works on a visible tab and was reported not to work on a
+   * backgrounded one, and that cannot be checked from outside: automation
+   * cannot put a tab in the background — a page driven that way reports
+   * `visible` throughout and never fires `visibilitychange`, even with
+   * another tab of the same window in front (measured 20 Dec 2026). A trace
+   * that only lives in `window` is just as unreachable, because it belongs
+   * to that tab's page.
+   *
+   * localStorage is shared across tabs of the same origin, so whatever this
+   * records during real viewing can be read later from any Disney+ tab:
+   *
+   *     JSON.parse(localStorage.disneyPipTrace)
+   *
+   * Only this script's own events go in — a timestamp, whether the page was
+   * visible, the event, and the ids the player gives its <video> elements.
+   * No titles, no addresses, nothing about what is being watched. It records
+   * only while a floating window is open, so an ordinary visit writes
+   * nothing at all, and it keeps the last TRACE_MAX entries.
+   */
+  const TRACE_KEY = 'disneyPipTrace';
+  const TRACE_MAX = 60;
+
+  /** How a <video> looked at that moment, short enough to read in a row. */
+  function sketch(el) {
+    if (!el) return null;
+    return (el.id || '?')
+      + ':rs' + (el.readyState || 0)
+      + (el.ended ? ':ended' : '')
+      + (el.paused ? ':paused' : '')
+      + (el.isConnected === false ? ':detached' : '');
+  }
+
+  let trace = [];
+
+  /**
+   * Records one line, but only while a floating window is open — before that
+   * there is nothing to explain, and an ordinary visit should not write.
+   * `force` is for the two events that frame a session: the window opening,
+   * and the window going away (by then `pictureInPictureElement` is null).
+   */
+  function note(what, detail, force) {
+    const pip = document.pictureInPictureElement;
+    if (!pip && !force) return;
+    trace.push({
+      t: Math.round(performance.now()),
+      v: document.visibilityState.charAt(0),
+      e: what,
+      pip: sketch(pip),
+      d: detail === undefined ? null : detail,
+    });
+    if (trace.length > TRACE_MAX) trace = trace.slice(-TRACE_MAX);
+    window.__disneyPipTrace = trace;
+    // Private mode and a full quota both throw here. A diagnostic that can
+    // take the script down with it would be worse than no diagnostic.
+    try { localStorage.setItem(TRACE_KEY, JSON.stringify(trace)); } catch (error) { /* egal */ }
+  }
 
   /** True for a <video> — including one inside a shadow root or another document. */
   function isVideo(node) {
@@ -253,7 +313,13 @@
         unlock(record.target);
         continue;
       }
-      for (const node of record.addedNodes) unlockTree(node);
+      for (const node of record.addedNodes) {
+        if (isVideo(node)) note('video-added', sketch(node));
+        unlockTree(node);
+      }
+      for (const node of record.removedNodes) {
+        if (isVideo(node)) note('video-removed', sketch(node));
+      }
     }
   }).observe(document, {
     subtree: true,
@@ -261,6 +327,9 @@
     attributes: true,
     attributeFilter: [ATTRIBUTE],
   });
+
+  document.addEventListener('visibilitychange',
+    () => note('visibility', document.visibilityState), true);
 
   unlockTree(document);
   document.addEventListener('DOMContentLoaded', () => unlockTree(document), { once: true });
@@ -301,14 +370,17 @@
     if (handingOver) return;
     handingOver = true;
     unlock(next);
+    note('request', sketch(next));
     try {
       await next.requestPictureInPicture();
       failures = 0;
+      note('accepted', sketch(next));
     } catch (error) {
       failures += 1;
+      note('refused', (error && error.name) + ': ' + (error && error.message));
       console.warn('[Disney+ PiP] Could not move the window to the new video ('
         + failures + '/' + MAX_FAILURES + '):', error && error.name, error);
-      if (failures >= MAX_FAILURES) stopWatchdog();
+      if (failures >= MAX_FAILURES) { note('gave-up'); stopWatchdog(); }
     } finally {
       handingOver = false;
     }
@@ -316,7 +388,15 @@
 
   // Fast path: the moment the next episode starts, move the window.
   document.addEventListener('playing', (e) => {
-    if (handingOver || !shouldHandOver(document.pictureInPictureElement, e.target)) return;
+    if (handingOver) return;
+    const current = document.pictureInPictureElement;
+    if (!shouldHandOver(current, e.target)) {
+      // The interesting line when nothing happens: it says WHICH condition
+      // said no, instead of leaving a silent gap in the trace.
+      note('playing-ignored', sketch(e.target));
+      return;
+    }
+    note('playing-handover', sketch(e.target));
     handOverTo(e.target);
   }, true);
 
@@ -360,7 +440,8 @@
     watchdog = null;
   }
 
-  document.addEventListener('enterpictureinpicture', () => {
+  document.addEventListener('enterpictureinpicture', (e) => {
+    note('enter', sketch(e.target), true);
     failures = 0;
     if (watchdog !== null) return;
     watchdog = setInterval(() => {
@@ -370,7 +451,8 @@
     }, WATCHDOG_MS);
   }, true);
 
-  document.addEventListener('leavepictureinpicture', () => {
+  document.addEventListener('leavepictureinpicture', (e) => {
+    note('leave', sketch(e.target) + (closingOurselves ? ' (alt+p)' : ' (von aussen)'), true);
     stopWatchdog();
     if (closingOurselves) return;
     // Measured on 19 Dec 2026: the window can close without anyone calling
